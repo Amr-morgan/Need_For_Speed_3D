@@ -1,56 +1,109 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
-export function createScene(renderer) {
+export function createScene() {
   const scene = new THREE.Scene();
 
-  // 1. Atmospheric Horizon Haze
-  scene.fog = new THREE.FogExp2(0xc9dff2, 0.0035);
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.25;
+  document.body.appendChild(renderer.domElement);
 
-  // 2. Image-Based Lighting (IBL) so metallic guardrails & cars reflect the sky
-  if (renderer) {
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = 0.45;
+  // Atmospheric fog (hides spawn horizon smoothly)
+  const fog = new THREE.FogExp2(0x9ec5e8, 0.0038);
+  scene.fog = fog;
+
+  // Base lights controlled by setTimeOfDay
+  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x334155, 1.0);
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xfff4d6, 1.5);
+  sunLight.position.set(25, 45, 25);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.width = 2048;
+  sunLight.shadow.mapSize.height = 2048;
+  sunLight.shadow.camera.near = 1;
+  sunLight.shadow.camera.far = 220;
+  sunLight.shadow.camera.left = -28;
+  sunLight.shadow.camera.right = 28;
+  sunLight.shadow.camera.top = 28;
+  sunLight.shadow.camera.bottom = -120;
+  scene.add(sunLight);
+
+  // References for streetlamps (registered from environmentObjects.js)
+  const streetLampGroups = [];
+  function registerStreetLamps(lamps) {
+    streetLampGroups.push(...lamps);
+    setTimeOfDay(currentMode);
   }
 
-  // 3. Golden-Hour / Sunset-Tinted Sky Dome Shader
-  const skyGeo = new THREE.SphereGeometry(550, 32, 16);
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    uniforms: {
-      topColor: { value: new THREE.Color(0x163d6e) },
-      horizonColor: { value: new THREE.Color(0xe6eef8) },
-      sunGlowColor: { value: new THREE.Color(0xffe5b4) },
-      bottomColor: { value: new THREE.Color(0x3a4d39) },
-    },
-    vertexShader: `
-      varying vec3 vWorldPosition;
-      void main() {
-        vec4 worldPosition = modelMatrix * vec4(position, 1.0);
-        vWorldPosition = worldPosition.xyz;
-        gl_Position = projectionMatrix * viewMatrix * worldPosition;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 topColor;
-      uniform vec3 horizonColor;
-      uniform vec3 sunGlowColor;
-      uniform vec3 bottomColor;
-      varying vec3 vWorldPosition;
-      void main() {
-        vec3 dir = normalize(vWorldPosition);
-        float h = dir.y;
-        vec3 col = mix(horizonColor, topColor, pow(max(h, 0.0), 0.5));
-        float horizonBand = 1.0 - smoothstep(0.0, 0.18, abs(h));
-        col = mix(col, sunGlowColor, horizonBand * 0.35);
-        col = mix(bottomColor, col, smoothstep(-0.08, 0.01, h));
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
+  let currentMode = 'NIGHT';
 
-  scene.add(new THREE.Mesh(skyGeo, skyMat));
-  return scene;
+  function setTimeOfDay(mode) {
+    const normalized = mode === 'DAY' ? 'DAY' : 'NIGHT';
+    currentMode = normalized;
+
+    if (normalized === 'DAY') {
+      // Bright daytime sky & warm sun
+      scene.background = new THREE.Color(0x87ceeb);
+      fog.color.setHex(0x9ec5e8);
+      fog.density = 0.0036;
+
+      hemiLight.color.setHex(0xffffff);
+      hemiLight.groundColor.setHex(0x4b5563);
+      hemiLight.intensity = 1.1;
+
+      sunLight.color.setHex(0xfff5d6);
+      sunLight.intensity = 1.75;
+      sunLight.position.set(25, 50, 25);
+
+      renderer.toneMappingExposure = 1.08;
+    } else {
+      // Twilight / Night sky (bright enough so car details pop)
+      scene.background = new THREE.Color(0x283552);
+      fog.color.setHex(0x36415e);
+      fog.density = 0.0038;
+
+      hemiLight.color.setHex(0x94a3b8);
+      hemiLight.groundColor.setHex(0x334155);
+      hemiLight.intensity = 1.25;
+
+      sunLight.color.setHex(0xb8d4ff);
+      sunLight.intensity = 1.15;
+      sunLight.position.set(-15, 45, 20);
+
+      renderer.toneMappingExposure = 1.25;
+    }
+
+    // Toggle streetlamp emissive bulbs, volumetric beams, light pools & point lights
+    const isNight = normalized === 'NIGHT';
+    for (const lamp of streetLampGroups) {
+      if (lamp.bulbMat) {
+        lamp.bulbMat.emissiveIntensity = isNight ? 2.5 : 0.0;
+      }
+      if (lamp.light) {
+        lamp.light.visible = isNight;
+      }
+      if (lamp.glowMesh) {
+        lamp.glowMesh.visible = isNight;
+      }
+      if (lamp.beamMesh) {
+        lamp.beamMesh.visible = isNight;
+      }
+    }
+  }
+
+  // Apply default mode on startup
+  setTimeOfDay(currentMode);
+
+  return {
+    scene,
+    renderer,
+    setTimeOfDay,
+    registerStreetLamps,
+    getTimeOfDay: () => currentMode,
+  };
 }
