@@ -1,171 +1,73 @@
-// src/player/player.js
-// Player controller: lane switching, smooth movement, acceleration/braking,
-// nitro movement, collision bounds, and wiring of model + controls + camera.
-//
-// Usage (in main.js, by Amr):
-//   import { createPlayer } from './player/player.js';
-//   const player = createPlayer(scene, camera, config.player);
-//   // each frame:
-//   player.update(dt);
-//
-// Interface for other modules (Adham's gameplay code):
-//   player.mesh                  THREE.Group (position = car position)
-//   player.speed                 current forward speed (units/sec)
-//   player.getBoundingBox()      THREE.Box3 for collision tests
-//   player.isNitroActive()       boolean
-//   player.setNitroAvailable(b)  Adham calls this based on nitro energy
-//   player.setEnabled(b)         pause / game over
-//   player.reset()               restart
-//   player.dispose()
+import { clamp, damp } from '../core/utils.js';
+import { laneX } from '../config.js';
 
-import * as THREE from 'three';
-import { createCarModel } from './carModel.js';
-import { createControls } from './controls.js';
-import { createFollowCamera } from './camera.js';
-
-const DEFAULTS = {
-  laneCount: 3,
-  laneWidth: 3.5, // distance between lane centers
-  laneChangeSpeed: 10, // higher = faster lane snap
-  startLane: 1, // 0-based index (1 = middle of 3)
-  minSpeed: 20,
-  maxSpeed: 60,
-  cruiseSpeed: 35, // speed when no key is held
-  acceleration: 25, // units/sec^2
-  braking: 45,
-  drag: 12, // pull back toward cruise speed
-  nitroSpeed: 90, // top speed while nitro is active
-  nitroAcceleration: 60,
-  carColor: 0xe10600,
-  carScale: 1,
-  moveForward: false, // true: car moves in -Z. false: world scrolls past the car.
-  tiltAmount: 0.08, // body roll when changing lanes
-};
-
-export function createPlayer(scene, camera, options = {}) {
-  const cfg = { ...DEFAULTS, ...options };
-
-  const car = createCarModel({ color: cfg.carColor, scale: cfg.carScale });
-  const mesh = car.group;
-  scene.add(mesh);
-
-  const controls = createControls();
-  const follow = createFollowCamera(camera, mesh, options.camera);
-
-  // Lane helpers: lane 0 is leftmost, centered around x = 0.
-  const laneToX = (lane) => (lane - (cfg.laneCount - 1) / 2) * cfg.laneWidth;
-  const minX = laneToX(0);
-  const maxX = laneToX(cfg.laneCount - 1);
-
-  let lane = cfg.startLane;
-  let targetX = laneToX(lane);
-  let speed = cfg.cruiseSpeed;
-  let enabled = true;
-  let nitroAvailable = true;
-  let nitroActive = false;
-  let prevX = targetX;
-
-  const box = new THREE.Box3();
-  const boxSize = car.size.clone();
-
-  mesh.position.set(targetX, 0, 0);
-
-  function update(dt) {
-    // Clamp dt so a tab-switch hiccup doesn't teleport the car.
-    dt = Math.min(dt, 0.05);
-    const input = controls.state;
-
-    // --- Lane switching ---
-    if (enabled) {
-      const change = controls.consumeLaneChange();
-      if (change !== 0) {
-        lane = THREE.MathUtils.clamp(lane + change, 0, cfg.laneCount - 1);
-        targetX = laneToX(lane);
-      }
-    }
-
-    // --- Speed: accelerate / brake / nitro ---
-    nitroActive = enabled && input.nitro && nitroAvailable;
-
-    if (nitroActive) {
-      speed = Math.min(cfg.nitroSpeed, speed + cfg.nitroAcceleration * dt);
-    } else {
-      let goal = cfg.cruiseSpeed;
-      if (enabled && input.accelerate) goal = cfg.maxSpeed;
-      if (enabled && input.brake) goal = cfg.minSpeed;
-
-      if (speed < goal) {
-        speed = Math.min(goal, speed + (input.accelerate ? cfg.acceleration : cfg.drag) * dt);
-      } else if (speed > goal) {
-        const rate = input.brake ? cfg.braking : cfg.drag;
-        speed = Math.max(goal, speed - rate * dt);
-      }
-    }
-
-    // --- Smooth lateral movement (frame-rate independent) ---
-    const k = 1 - Math.exp(-cfg.laneChangeSpeed * dt);
-    mesh.position.x += (targetX - mesh.position.x) * k;
-    mesh.position.x = THREE.MathUtils.clamp(mesh.position.x, minX, maxX); // road boundary
-
-    if (cfg.moveForward) mesh.position.z -= speed * dt;
-
-    // --- Visual feedback: steer wheels and roll body toward the turn ---
-    const lateralVel = dt > 0 ? (mesh.position.x - prevX) / dt : 0;
-    prevX = mesh.position.x;
-    const steer = THREE.MathUtils.clamp(lateralVel / (cfg.laneWidth * 3), -1, 1);
-    mesh.rotation.z += (-steer * cfg.tiltAmount - mesh.rotation.z) * Math.min(1, dt * 8);
-    mesh.rotation.y += (-steer * 0.12 - mesh.rotation.y) * Math.min(1, dt * 8);
-
-    car.update(dt, speed, steer);
-    follow.update(dt, speed, nitroActive);
-  }
-
+export function createPlayer(level, spec, size) {
   return {
-    mesh,
-    controls,
-    update,
-
-    get speed() {
-      return speed;
-    },
-    get lane() {
-      return lane;
-    },
-
-    isNitroActive: () => nitroActive,
-    setNitroAvailable: (value) => {
-      nitroAvailable = !!value;
-    },
-
-    /** World-space collision box (slightly shrunk so near-misses feel fair). */
-    getBoundingBox() {
-      box.setFromCenterAndSize(
-        new THREE.Vector3(mesh.position.x, boxSize.y / 2, mesh.position.z),
-        new THREE.Vector3(boxSize.x * 0.9, boxSize.y, boxSize.z * 0.9)
-      );
-      return box;
-    },
-
-    setEnabled(value) {
-      enabled = !!value;
-      controls.setEnabled(enabled);
-    },
-
-    reset() {
-      lane = cfg.startLane;
-      targetX = laneToX(lane);
-      speed = cfg.cruiseSpeed;
-      nitroActive = false;
-      mesh.position.set(targetX, 0, 0);
-      mesh.rotation.set(0, 0, 0);
-      prevX = targetX;
-      enabled = true;
-      controls.setEnabled(true);
-    },
-
-    dispose() {
-      controls.dispose();
-      scene.remove(mesh);
-    },
+    spec,
+    s: 0,
+    x: laneX(level, 2),
+    v: 0,
+    yaw: 0,
+    steer: 0,
+    travel: 0,
+    roll: 0,
+    acc: 0,
+    wall: 0,
+    w: size.x / 2 + 0.04,
+    l: size.z / 2 + 0.09,
+    boost: false,
+    braking: false,
+    nitro: 100,
   };
+}
+// Project the oriented chassis onto the road tangent and normal.
+export function bounds(p) {
+  const a = Math.abs(Math.sin(p.yaw)),
+    b = Math.cos(p.yaw);
+  p.rx = p.w * b + p.l * a + 0.04;
+  p.rs = p.l * b + p.w * a;
+}
+export function drive(p, input, track, dt, impact) {
+  const c = p.spec,
+    old = p.v;
+  p.braking = input.brake || input.hand;
+  p.boost = input.nitro && !p.braking && p.v > 2 && p.nitro > (p.boost ? 0 : 20);
+  p.nitro = clamp(p.nitro + dt * (p.boost ? -28 : 4), 0, 100);
+  const top = (c.top / 3.6) * (p.boost ? 1.22 : 1);
+  const axis = Number(input.right) - Number(input.left);
+  p.steer += ((p.wall && axis === p.wall ? 0 : axis) - p.steer) * damp(11, dt);
+  const pushing = p.wall && axis === p.wall;
+  let force = -1.65 - 0.00135 * old * old;
+  if (p.braking) force = -(input.hand ? 22 : c.brake);
+  else if (!pushing && (input.accelerate || p.boost) && old < top)
+    force = c.power * (p.boost ? 1.85 : 1) * (1 - (old / top) ** 2);
+  p.v = Math.max(0, old + force * dt);
+  p.acc += ((p.v - old) / dt - p.acc) * damp(6, dt);
+  // Bicycle steering relative to a lane-following baseline, with grip-limited yaw.
+  const v = p.v,
+    angle = (p.steer * 0.48) / (1 + v * 0.018);
+  const rate = Math.min((v * Math.tan(Math.abs(angle))) / 2.85, c.grip / Math.max(v, 1));
+  const target = Math.sign(angle) * Math.min(0.56, rate * c.handling * 0.055);
+  p.yaw += (target - p.yaw) * damp(Math.min(9, v * 1.7), dt);
+  p.roll += (p.steer * Math.min(0.048, v * 0.003) - p.roll) * damp(7, dt);
+  const ds = (v * Math.cos(p.yaw) * dt) / (1 - track.curvature(p.s) * p.x);
+  p.s += ds;
+  p.x += v * Math.sin(p.yaw) * dt;
+  bounds(p);
+  const limit = track.level.width / 2 - p.rx;
+  if (Math.abs(p.x) >= limit) {
+    const side = Math.sign(p.x);
+    p.x = side * limit;
+    if (p.yaw * side > 0) {
+      const normal = Math.sin(Math.abs(p.yaw)) * v;
+      if (!p.wall && normal > 0.35) {
+        impact(normal);
+        p.v *= normal > 5.7 || Math.abs(p.yaw) > 0.48 ? 0 : Math.max(0.35, 0.94 - normal * 0.08);
+      }
+      p.wall = side;
+      p.yaw = 0;
+      p.steer = 0;
+      bounds(p);
+    }
+  } else if (axis !== p.wall || Math.abs(p.x) < limit - 1.3) p.wall = 0;
 }

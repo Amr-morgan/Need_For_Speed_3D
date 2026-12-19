@@ -1,87 +1,75 @@
-// src/player/controls.js
-// Keyboard input for the player car. No Three.js dependency.
-//
-// Usage:
-//   const controls = createControls();
-//   // each frame:
-//   const lane = controls.consumeLaneChange(); // -1, 0, or +1 (one-shot)
-//   if (controls.state.accelerate) { ... }
-//   // on cleanup: controls.dispose();
-
 const KEY_MAP = {
   ArrowLeft: 'left',
-  KeyA: 'left',
   ArrowRight: 'right',
-  KeyD: 'right',
   ArrowUp: 'accelerate',
-  KeyW: 'accelerate',
   ArrowDown: 'brake',
+  KeyA: 'left',
+  KeyD: 'right',
+  KeyW: 'accelerate',
   KeyS: 'brake',
-  Space: 'nitro',
+  Space: 'hand',
   ShiftLeft: 'nitro',
+  ShiftRight: 'nitro',
+  ControlLeft: 'nitro',
+  ControlRight: 'nitro',
 };
 
-export function createControls(target = window) {
+export function createControls(target = window, shortcut = () => false) {
   const state = {
     left: false,
     right: false,
     accelerate: false,
     brake: false,
+    hand: false,
     nitro: false,
   };
-
-  // Lane changes are one-shot: one key press = one lane step.
-  let pendingLaneChange = 0;
+  const held = new Set();
   let enabled = true;
-
-  function onKeyDown(e) {
+  function releaseAll() {
+    held.clear();
+    for (const key in state) state[key] = false;
+  }
+  function down(e) {
+    if (e.target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName)) return;
     const action = KEY_MAP[e.code];
-    if (!action || !enabled) return;
+    if (!action) {
+      if (
+        !e.repeat &&
+        (e.code === 'Escape' || !e.ctrlKey) &&
+        !e.altKey &&
+        !e.metaKey &&
+        shortcut(e.code)
+      )
+        e.preventDefault();
+      return;
+    }
+    if (!enabled) return;
     e.preventDefault();
-
-    // Ignore key auto-repeat so holding a key doesn't skip lanes.
     if (e.repeat) return;
-
+    held.add(e.code);
     state[action] = true;
-    if (action === 'left') pendingLaneChange = -1;
-    if (action === 'right') pendingLaneChange = 1;
   }
-
-  function onKeyUp(e) {
+  function up(e) {
+    held.delete(e.code);
     const action = KEY_MAP[e.code];
-    if (!action) return;
-    state[action] = false;
+    if (action) state[action] = [...held].some((code) => KEY_MAP[code] === action);
   }
-
-  // Release everything if the tab loses focus (avoids "stuck" keys).
-  function onBlur() {
-    for (const key of Object.keys(state)) state[key] = false;
-  }
-
-  target.addEventListener('keydown', onKeyDown);
-  target.addEventListener('keyup', onKeyUp);
-  window.addEventListener('blur', onBlur);
-
+  target.addEventListener('keydown', down);
+  target.addEventListener('keyup', up);
+  window.addEventListener('blur', releaseAll);
   return {
     state,
-
-    /** Returns -1 (left), +1 (right) or 0, then clears it. */
-    consumeLaneChange() {
-      const change = pendingLaneChange;
-      pendingLaneChange = 0;
-      return change;
-    },
-
-    /** Disable input (e.g. pause / game over). */
+    releaseAll,
+    getSteerAxis: () => Number(state.right) - Number(state.left),
     setEnabled(value) {
-      enabled = value;
-      if (!value) onBlur();
+      enabled = !!value;
+      if (!enabled) releaseAll();
     },
-
     dispose() {
-      target.removeEventListener('keydown', onKeyDown);
-      target.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
+      releaseAll();
+      target.removeEventListener('keydown', down);
+      target.removeEventListener('keyup', up);
+      window.removeEventListener('blur', releaseAll);
     },
   };
 }
