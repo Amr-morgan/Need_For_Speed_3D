@@ -1,18 +1,24 @@
 import * as THREE from 'three';
-import { GAME_CONFIG as C } from '../config.js';
-import { randomLane } from '../core/utils.js';
+import { laneX } from '../config.js';
 
 const POOL_SIZE = 18;
-const SPAWN_EVERY = 3; // seconds between coin lines
 
 export function createCollectibles(scene) {
-  const discGeo = new THREE.CylinderGeometry(0.62, 0.62, 0.14, 24).rotateZ(Math.PI / 2);
-  const rimGeo = new THREE.TorusGeometry(0.62, 0.07, 8, 24).rotateY(Math.PI / 2);
+  const discGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.14, 24).rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.TorusGeometry(0.4, 0.07, 8, 24).rotateY(Math.PI / 2);
   const gold = new THREE.MeshStandardMaterial({
-    color: 0xffc400, emissive: 0xc77800, emissiveIntensity: 0.7, metalness: 0.7, roughness: 0.25,
+    color: 0xffc400,
+    emissive: 0xc77800,
+    emissiveIntensity: 0.7,
+    metalness: 0.7,
+    roughness: 0.25,
   });
   const rim = new THREE.MeshStandardMaterial({
-    color: 0xffe066, emissive: 0xd99100, emissiveIntensity: 0.6, metalness: 0.8, roughness: 0.2,
+    color: 0xffe066,
+    emissive: 0xd99100,
+    emissiveIntensity: 0.6,
+    metalness: 0.8,
+    roughness: 0.2,
   });
 
   const pool = [];
@@ -21,45 +27,22 @@ export function createCollectibles(scene) {
     mesh.add(new THREE.Mesh(discGeo, gold), new THREE.Mesh(rimGeo, rim));
     mesh.visible = false;
     scene.add(mesh);
-    pool.push({ mesh, active: false, box: new THREE.Box3() });
+    pool.push(mesh);
   }
 
-  let timer = 0;
-
-  function spawnLine() {
-    const x = randomLane();
-    const count = 3 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < count; i++) {
-      const coin = pool.find((c) => !c.active);
-      if (!coin) return;
-      coin.mesh.position.set(x, C.COIN_HEIGHT, C.SPAWN_Z - i * 4);
-      coin.mesh.visible = true;
-      coin.active = true;
+  return (g) => {
+    for (let i = 0; i < pool.length; i++) {
+      const mesh = pool[i],
+        c = g.coins[g.coinIndex + i];
+      mesh.visible = !!c && !c.taken && c.s < g.p.s + 300;
+      if (mesh.visible) g.track.place(mesh, c.s, c.x, 1, g.time * 4);
     }
-  }
-
-  return {
-    updateCollectibles(dt, playerBounds, state, onCollect) {
-      timer += dt;
-      if (timer >= SPAWN_EVERY) { timer = 0; spawnLine(); }
-
-      for (const c of pool) {
-        if (!c.active) continue;
-        c.mesh.position.z += state.currentSpeed * dt;
-        c.mesh.rotation.y += 4 * dt;
-        c.mesh.updateMatrixWorld(true);
-        c.box.setFromObject(c.mesh);
-        if (playerBounds.intersectsBox(c.box)) {
-          c.active = false; c.mesh.visible = false;
-          onCollect?.();
-        } else if (c.mesh.position.z > C.DESPAWN_Z) {
-          c.active = false; c.mesh.visible = false;
-        }
-      }
-    },
-    resetCollectibles() {
-      timer = 0;
-      pool.forEach((c) => { c.active = false; c.mesh.visible = false; });
-    },
   };
+}
+export function coins(level) {
+  const list = [];
+  for (let s = 96, i = 0; s < level.length - 30; s += 125, i++) {
+    for (let k = 0; k < 3; k++) list.push({ s: s + k * 6, x: laneX(level, [2, 0, 1, 3, 1][i % 5]) });
+  }
+  return list;
 }

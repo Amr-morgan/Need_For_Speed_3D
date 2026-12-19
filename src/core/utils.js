@@ -1,17 +1,8 @@
-import * as THREE from 'three';
-import { GAME_CONFIG } from '../config.js';
-
-export const randomLane = () =>
-  GAME_CONFIG.LANE_POSITIONS[Math.floor(Math.random() * GAME_CONFIG.LANE_POSITIONS.length)];
-
-export const randomRange = (min, max) => min + Math.random() * (max - min);
-
 export const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
-
-export function shrinkBox(box, factor = GAME_CONFIG.COLLIDER_SHRINK_FACTOR) {
-  const center = box.getCenter(new THREE.Vector3());
-  const size = box.getSize(new THREE.Vector3()).multiplyScalar(factor);
-  return new THREE.Box3().setFromCenterAndSize(center, size);
-}
-
+export const damp = (rate, dt) => 1 - Math.exp(-rate * dt);
 export const formatNumber = (n) => Math.floor(n).toLocaleString('en-US');
+export const clock = (t) =>
+  Math.floor(Math.round(t * 100) / 6000) +
+  ':' +
+  ((Math.round(t * 100) % 6000) / 100).toFixed(2).padStart(5, '0');
+export const distance = (d) => (d >= 1000 ? (d / 1000).toFixed(2) + ' km' : Math.floor(d) + ' m');

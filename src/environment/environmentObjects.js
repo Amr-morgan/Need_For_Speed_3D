@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { GAME_CONFIG } from '../config.js';
 
 // Helper: Soft radial gradient texture for the road light pool
 function createLightPoolTexture() {
@@ -31,7 +30,7 @@ function createBeamTexture() {
   return new THREE.CanvasTexture(canvas);
 }
 
-const sharedLightPoolTex = createLightPoolTexture();
+export const sharedLightPoolTex = createLightPoolTexture();
 const sharedBeamTex = createBeamTexture();
 
 function createPineTree() {
@@ -105,10 +104,7 @@ function createStreetLamp(side, roadWidth) {
   });
 
   const poleHeight = 8.4;
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.12, 0.16, poleHeight, 8),
-    poleMat
-  );
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, poleHeight, 8), poleMat);
   pole.position.y = poleHeight / 2;
   pole.castShadow = true;
   group.add(pole);
@@ -136,7 +132,7 @@ function createStreetLamp(side, roadWidth) {
   const beamMat = new THREE.MeshBasicMaterial({
     map: sharedBeamTex,
     transparent: true,
-    opacity: 0.55,
+    opacity: 0.19,
     side: THREE.DoubleSide,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
@@ -184,12 +180,7 @@ function createBuildingTexture() {
     for (let c = 0; c < cols; c++) {
       const lit = Math.random() > 0.35;
       ctx.fillStyle = lit ? '#fde68a' : '#1e293b';
-      ctx.fillRect(
-        padX + c * (winW + padX),
-        padY + r * (winH + padY),
-        winW,
-        winH
-      );
+      ctx.fillRect(padX + c * (winW + padX), padY + r * (winH + padY), winW, winH);
     }
   }
 
@@ -199,64 +190,62 @@ function createBuildingTexture() {
   return tex;
 }
 
-export function createEnvironmentObjects(scene) {
-  const roadWidth = GAME_CONFIG.ROAD_WIDTH ?? 18.0;
-  const trackLength = GAME_CONFIG.TRACK_LENGTH ?? 1400;
-
-  const envGroup = new THREE.Group();
-  scene.add(envGroup);
-
-  const streetLamps = [];
-
-  // 1. Street Lamps every 38 units along both sides
-  const lampSpacing = 38;
-  for (let z = 20; z >= -trackLength; z -= lampSpacing) {
-    [-1, 1].forEach((side) => {
-      const lamp = createStreetLamp(side, roadWidth);
-      lamp.group.position.z = z;
-      envGroup.add(lamp.group);
-      streetLamps.push(lamp);
-    });
+import { batch } from './road.js';
+export function createEnvironmentObjects(scene, track) {
+  const { width, length } = track.level;
+  const trees = [createPineTree(), createRoundedTree()];
+  const lamps = [createStreetLamp(-1, width), createStreetLamp(1, width)];
+  const tex = createBuildingTexture();
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const facade = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex });
+  const building = new THREE.Mesh(new THREE.BoxGeometry(), facade);
+  const peak = new THREE.Mesh(
+    new THREE.ConeGeometry(1, 1, 8),
+    new THREE.MeshStandardMaterial({ color: 0x536579, flatShading: true }),
+  );
+  const chunks = [];
+  for (let start = -40; start < length + 600; start += 240) {
+    const chunk = new THREE.Group();
+    scene.add(chunk);
+    chunks.push({ chunk, start });
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1,
+        lights = [],
+        plants = [],
+        city = [],
+        mountains = [];
+      for (let j = 0; j < 6; j++) {
+        const s = start + 40 * j + 20;
+        lights.push([s, 0]);
+        for (let k = 0; k < 3; k++)
+          plants.push([
+            s + k * 13,
+            side * (width / 2 + 4 + Math.random() * 9),
+            0,
+            0.72 + Math.random() * 0.85,
+          ]);
+        if ((s % 800 < 320 || length === 4000) && j % 2 === 0) {
+          const h = 20 + Math.random() * 53;
+          city.push([s, side * (38 + Math.random() * 19), h / 2, 18, h, 24]);
+        }
+        if (j % 3 === 0) mountains.push([s, side * 155, 0, 88, 90 + Math.random() * 175, 95]);
+      }
+      batch(chunk, lamps[i].group, lights, track);
+      batch(chunk, trees[i], plants, track);
+      if (city.length) batch(chunk, building, city, track);
+      batch(chunk, peak, mountains, track);
+    }
   }
-
-  // 2. Roadside Trees (mix of pine & rounded low-poly)
-  const treeSpacing = 22;
-  for (let z = 30; z >= -trackLength; z -= treeSpacing) {
-    [-1, 1].forEach((side, idx) => {
-      const isPine = (Math.abs(Math.floor(z / treeSpacing)) + idx) % 2 === 0;
-      const tree = isPine ? createPineTree() : createRoundedTree();
-      const offsetX = roadWidth / 2 + 5.2 + Math.random() * 6.0;
-      tree.position.set(side * offsetX, 0, z + (Math.random() * 6 - 3));
-      const scale = 0.85 + Math.random() * 0.45;
-      tree.scale.setScalar(scale);
-      envGroup.add(tree);
-    });
-  }
-
-  // 3. Background City Skyline Buildings
-  const buildingSpacing = 45;
-  const sharedTex = createBuildingTexture();
-  const buildingMat = new THREE.MeshStandardMaterial({
-    map: sharedTex,
-    roughness: 0.85,
-  });
-
-  for (let z = -20; z >= -trackLength - 80; z -= buildingSpacing) {
-    [-1, 1].forEach((side) => {
-      const w = 12 + Math.random() * 14;
-      const h = 22 + Math.random() * 48;
-      const d = 12 + Math.random() * 14;
-      const building = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), buildingMat);
-      const offsetX = roadWidth / 2 + 24 + Math.random() * 20;
-      building.position.set(side * offsetX, h / 2 - 0.1, z);
-      envGroup.add(building);
-    });
-  }
-
   return {
-    streetLamps,
-    updateEnvObjects(dt, speed) {
-      // Static props for v2.0 (true forward car movement along -Z)
+    mode(night) {
+      facade.emissive.setHex(night ? 0xffcb88 : 0);
+      for (const lamp of lamps) {
+        lamp.bulbMat.emissiveIntensity = night ? 3 : 0;
+        lamp.glowMesh.material.visible = lamp.beamMesh.material.visible = night;
+      }
+    },
+    update(s) {
+      for (const c of chunks) c.chunk.visible = c.start < s + 480 && c.start > s - 300;
     },
   };
 }

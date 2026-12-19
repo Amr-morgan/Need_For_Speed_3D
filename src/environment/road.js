@@ -1,10 +1,9 @@
 import * as THREE from 'three';
-import { GAME_CONFIG } from '../config.js';
 
 function createArchway(labelText, zPosition, roadWidth, isFinish = false) {
   const group = new THREE.Group();
   const halfWidth = roadWidth / 2 + 1.2;
-  const pillarHeight = 8.5;
+  const pillarHeight = 6.5;
 
   const pillarMat = new THREE.MeshStandardMaterial({
     color: 0x1e293b,
@@ -37,7 +36,7 @@ function createArchway(labelText, zPosition, roadWidth, isFinish = false) {
     const size = 32;
     for (let y = 0; y < canvas.height; y += size) {
       for (let x = 0; x < canvas.width; x += size) {
-        ctx.fillStyle = ((x / size + y / size) % 2 === 0) ? '#ffffff' : '#111827';
+        ctx.fillStyle = (x / size + y / size) % 2 === 0 ? '#ffffff' : '#111827';
         ctx.fillRect(x, y, size, size);
       }
     }
@@ -46,7 +45,7 @@ function createArchway(labelText, zPosition, roadWidth, isFinish = false) {
   } else {
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = '#38bdf8';
+    ctx.strokeStyle = '#ff5326';
     ctx.lineWidth = 8;
     ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
   }
@@ -58,11 +57,14 @@ function createArchway(labelText, zPosition, roadWidth, isFinish = false) {
   ctx.fillText(labelText, canvas.width / 2, canvas.height / 2 + 2);
 
   const bannerTex = new THREE.CanvasTexture(canvas);
+  bannerTex.colorSpace = THREE.SRGBColorSpace;
   const bannerGeo = new THREE.BoxGeometry(halfWidth * 2 + 0.9, 2.2, 0.7);
   const bannerMat = new THREE.MeshStandardMaterial({
     map: bannerTex,
     roughness: 0.4,
-    emissive: isFinish ? new THREE.Color(0x222200) : new THREE.Color(0x0b1f33),
+    emissiveMap: bannerTex,
+    emissive: 0xffffff,
+    emissiveIntensity: 0.65,
   });
 
   const banner = new THREE.Mesh(bannerGeo, bannerMat);
@@ -74,124 +76,141 @@ function createArchway(labelText, zPosition, roadWidth, isFinish = false) {
   return group;
 }
 
-export function createRoad(scene) {
-  const roadWidth = GAME_CONFIG.ROAD_WIDTH ?? 18.0;
-  const trackLength = GAME_CONFIG.TRACK_LENGTH ?? 1400;
-  const finishZ = -trackLength + 60;
-
-  const roadGroup = new THREE.Group();
-  scene.add(roadGroup);
-
-  // Road Center Z spans from +120 behind start to -trackLength - 120 ahead
-  const totalLength = trackLength + 240;
-  const centerZ = -trackLength / 2;
-
-  // 1. Main Asphalt Surface
-  const roadGeo = new THREE.PlaneGeometry(roadWidth, totalLength);
-  const roadMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4454,
-    roughness: 0.85,
-    metalness: 0.05,
-  });
-  const roadMesh = new THREE.Mesh(roadGeo, roadMat);
-  roadMesh.rotation.x = -Math.PI / 2;
-  roadMesh.position.set(0, 0, centerZ);
-  roadMesh.receiveShadow = true;
-  roadGroup.add(roadMesh);
-
-  // 2. Roadside Grass Ground
-  const groundGeo = new THREE.PlaneGeometry(240, totalLength + 100);
-  const groundMat = new THREE.MeshStandardMaterial({
-    color: 0x3b5c34,
-    roughness: 1.0,
-  });
-  const groundMesh = new THREE.Mesh(groundGeo, groundMat);
-  groundMesh.rotation.x = -Math.PI / 2;
-  groundMesh.position.set(0, -0.04, centerZ);
-  groundMesh.receiveShadow = true;
-  roadGroup.add(groundMesh);
-
-  // 3. Solid Yellow Outer Shoulder Lines (exact equal 4-lane math)
-  const shoulderOffset = roadWidth / 2 - 0.4;
-  const usableWidth = shoulderOffset * 2;
-  const trueLaneWidth = usableWidth / 4;
-
-  const yellowMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
-  const shoulderGeo = new THREE.PlaneGeometry(0.24, totalLength);
-
-  [-shoulderOffset, shoulderOffset].forEach((xPos) => {
-    const line = new THREE.Mesh(shoulderGeo, yellowMat);
-    line.rotation.x = -Math.PI / 2;
-    line.position.set(xPos, 0.02, centerZ);
-    roadGroup.add(line);
-  });
-
-  // 4. Three Dashed White Lane Dividers (100% Equal Lanes)
-  const dividerXPositions = [-trueLaneWidth, 0, trueLaneWidth];
-  const dashLength = 4.2;
-  const dashGap = 4.8;
-  const dashStep = dashLength + dashGap;
-  const numDashes = Math.floor(totalLength / dashStep);
-
-  const dashGeo = new THREE.PlaneGeometry(0.2, dashLength);
-  const whiteMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-
-  dividerXPositions.forEach((xPos) => {
-    const instancedDashes = new THREE.InstancedMesh(dashGeo, whiteMat, numDashes);
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < numDashes; i++) {
-      const zPos = 100 - i * dashStep;
-      dummy.position.set(xPos, 0.02, zPos);
-      dummy.rotation.set(-Math.PI / 2, 0, 0);
+import { laneX } from '../config.js';
+export function batch(parent, template, poses, track) {
+  const dummy = new THREE.Object3D(),
+    matrix = new THREE.Matrix4();
+  template.updateMatrixWorld(true);
+  template.traverse((node) => {
+    if (!node.isMesh) return;
+    const inst = new THREE.InstancedMesh(node.geometry, node.material, poses.length);
+    inst.castShadow = node.castShadow;
+    for (let i = 0; i < poses.length; i++) {
+      const [s, x, y = 0, w = 1, h = w, d = w] = poses[i];
+      track.place(dummy, s, x, y);
+      dummy.scale.set(w, h, d);
       dummy.updateMatrix();
-      instancedDashes.setMatrixAt(i, dummy.matrix);
+      inst.setMatrixAt(i, matrix.multiplyMatrices(dummy.matrix, node.matrixWorld));
     }
-    instancedDashes.instanceMatrix.needsUpdate = true;
-    roadGroup.add(instancedDashes);
+    parent.add(inst);
   });
-
-  // 5. Alternating Red & White Jersey Barriers along both edges
-  const barrierLength = 4.0;
-  const barrierCountPerSide = Math.ceil(totalLength / barrierLength);
-  const barrierGeo = new THREE.BoxGeometry(0.65, 1.05, barrierLength - 0.08);
-  const redMat = new THREE.MeshStandardMaterial({ color: 0xc93b3b, roughness: 0.75 });
-  const whiteBarrierMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.75 });
-
-  const barrierX = roadWidth / 2 + 0.45;
-  const redInst = new THREE.InstancedMesh(barrierGeo, redMat, barrierCountPerSide);
-  const whiteInst = new THREE.InstancedMesh(barrierGeo, whiteBarrierMat, barrierCountPerSide);
-  const dummy = new THREE.Object3D();
-  let rIdx = 0;
-  let wIdx = 0;
-
-  for (let i = 0; i < barrierCountPerSide; i++) {
-    const zPos = 110 - i * barrierLength;
-    const isRed = i % 2 === 0;
-
-    [-barrierX, barrierX].forEach((xPos) => {
-      dummy.position.set(xPos, 0.52, zPos);
-      dummy.rotation.set(0, 0, 0);
-      dummy.updateMatrix();
-      if (isRed && rIdx < barrierCountPerSide) {
-        redInst.setMatrixAt(rIdx++, dummy.matrix);
-      } else if (!isRed && wIdx < barrierCountPerSide) {
-        whiteInst.setMatrixAt(wIdx++, dummy.matrix);
-      }
-    });
+}
+function asphalt() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1024;
+  const c = canvas.getContext('2d'),
+    image = c.createImageData(1024, 1024);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const n = 63 + Math.random() * 33 + 5 * Math.sin((i % 4096) * 0.013);
+    image.data[i] = n;
+    image.data[i + 1] = n + 3;
+    image.data[i + 2] = n + 9;
+    image.data[i + 3] = 255;
   }
-  redInst.instanceMatrix.needsUpdate = true;
-  whiteInst.instanceMatrix.needsUpdate = true;
-  roadGroup.add(redInst, whiteInst);
-
-  // 6. START & FINISH Archways
-  const startArch = createArchway('START', 0, roadWidth, false);
-  const finishArch = createArchway('FINISH', finishZ, roadWidth, true);
-  roadGroup.add(startArch, finishArch);
-
-  return {
-    finishZ,
-    updateRoad(dt, speed) {
-      // Static road mesh for v2.0 (true forward car movement along -Z)
-    },
-  };
+  c.putImageData(image, 0, 0);
+  const t = new THREE.CanvasTexture(canvas);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 8;
+  return t;
+}
+export function createRoad(scene, track) {
+  const { width, length } = track.level;
+  const road = new THREE.PlaneGeometry(width, length + 720, 1, (length + 720) / 2);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < road.attributes.position.count; i++) {
+    const s = length + 660 - 2 * Math.floor(i / 2);
+    track.place(dummy, s, ((i % 2) - 0.5) * width);
+    road.attributes.position.setXYZ(i, ...dummy.position.toArray());
+    road.attributes.uv.setXY(i, i % 2, s / 16);
+  }
+  road.computeVertexNormals();
+  const surface = new THREE.Mesh(
+    road,
+    new THREE.MeshStandardMaterial({ map: asphalt(), roughness: 0.76 }),
+  );
+  surface.receiveShadow = true;
+  scene.add(surface);
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(1200, length + 1200),
+    new THREE.MeshStandardMaterial({ color: 0x4a6442 }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(0, -0.06, -length / 2);
+  ground.receiveShadow = true;
+  scene.add(ground);
+  const white = new THREE.MeshBasicMaterial({ color: 0xeeeeea });
+  const unit = new THREE.BoxGeometry();
+  const line = new THREE.Mesh(unit, white);
+  const stripes = [],
+    rails = [[], []],
+    yellow = [];
+  for (let s = -54; s < length + 640; s += 2) {
+    for (const side of [-1, 1]) {
+      yellow.push([s, side * (width / 2 - 0.5), 0.014, 0.16, 0.017, 2.14]);
+      if (s % 4 === 0)
+        rails[Math.abs(s / 4) % 2].push([s, side * (width / 2 + 0.29), 0.48, 0.58, 0.96, 3.99]);
+    }
+    if (s % 10 === 0)
+      for (let k = -1; k <= 1; k++) stripes.push([s, (k * (width - 1)) / 4, 0.018, 0.18, 0.016, 4.2]);
+  }
+  for (let i = 0; i < 4; i++) {
+    const x = laneX(track.level, i);
+    for (let s = -22; s < 4; s += 7) {
+      stripes.push([s + 3, x, 0.02, 3, 0.025, 0.15]);
+      for (const a of [-1.5, 1.5]) stripes.push([s + 2.4, x + a, 0.02, 0.13, 0.025, 1.3]);
+    }
+  }
+  stripes.push([9, 0, 0.025, width, 0.02, 0.5]);
+  const checks = [[], []];
+  for (let i = 0; i < 32; i++)
+    for (let j = -1; j <= 1; j++)
+      checks[(i + j + 1) % 2].push([
+        length + j * 0.6,
+        ((i + 0.5) / 32 - 0.5) * width,
+        0.03,
+        width / 32,
+        0.03,
+        0.6,
+      ]);
+  batch(scene, line, stripes.concat(checks[0]), track);
+  batch(scene, new THREE.Mesh(unit, new THREE.MeshBasicMaterial({ color: 0x13151a })), checks[1], track);
+  batch(scene, new THREE.Mesh(unit, new THREE.MeshBasicMaterial({ color: 0xffbd44 })), yellow, track);
+  rails.forEach((poses, i) =>
+    batch(
+      scene,
+      new THREE.Mesh(unit, new THREE.MeshStandardMaterial({ color: i ? 0xd63c22 : 0xdfdfdf })),
+      poses,
+      track,
+    ),
+  );
+  // Distance boards are fixed to the outer shoulder every half kilometre.
+  const post = new THREE.MeshStandardMaterial({ color: 0x657384 });
+  for (let s = 500; s < length; s += 500) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 96;
+    const c = canvas.getContext('2d');
+    c.fillStyle = '#094a46';
+    c.fillRect(0, 0, 256, 96);
+    c.strokeStyle = 'white';
+    c.lineWidth = 5;
+    c.strokeRect(4, 4, 248, 88);
+    c.font = 'bold 44px sans-serif';
+    c.textAlign = 'center';
+    c.fillStyle = 'white';
+    c.fillText((length - s) / 1000 + ' KM', 128, 63);
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const board = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.2, 1.2),
+      new THREE.MeshBasicMaterial({ map }),
+    );
+    const pole = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3, 0.14), post);
+    scene.add(track.place(board, s, width / 2 + 2, 3), track.place(pole, s + 0.1, width / 2 + 2, 1.5));
+  }
+  scene.add(
+    track.place(createArchway('START', 0, width), 9),
+    track.place(createArchway('FINISH', 0, width, true), length),
+  );
 }
