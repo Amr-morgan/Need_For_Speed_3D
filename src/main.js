@@ -1,47 +1,136 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { GAME_CONFIG as C } from './config.js';
 import { createScene } from './environment/scene.js';
 import { createRoad } from './environment/road.js';
 import { createEnvironmentObjects } from './environment/environmentObjects.js';
+import { createPlayer } from './player/player.js';
+import { createTrafficSystem } from './game/traffic.js';
+import { createCollectibles } from './game/collectibles.js';
+import { createGameManager } from './game/gameManager.js';
+import { createHUD } from './ui/hud.js';
+import { createMenu } from './ui/menu.js';
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-document.body.appendChild(renderer.domElement);
+// 1. Scene & Renderer (scene.js creates renderer, fog, lights & Day/Night control)
+const sceneController = createScene();
+const { scene, renderer } = sceneController;
 
-const scene = createScene(renderer);
+// 2. Camera
+const camera = new THREE.PerspectiveCamera(
+  C.CAMERA_FOV_BASE,
+  window.innerWidth / window.innerHeight,
+  0.1,
+  650
+);
 
-const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 650);
-camera.position.set(0, 4.5, 16);
+// 3. Environment (Road + Props + Volumetric Streetlamps)
+const road = createRoad(scene);
+const envObjects = createEnvironmentObjects(scene);
+sceneController.registerStreetLamps(envObjects.streetLamps);
 
-// Golden-hour directional sun + hemisphere fill
-const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x3a4d39, 0.7);
-const sunLight = new THREE.DirectionalLight(0xffdfb0, 1.8);
-sunLight.position.set(35, 28, -40);
-sunLight.castShadow = true;
-sunLight.shadow.mapSize.set(2048, 2048);
-scene.add(hemiLight, sunLight);
+// 4. Player (4 equal lanes matching config.js, car stays at z = 0 while world scrolls)
+const player = createPlayer(scene, camera, {
+  laneCount: C.LANE_POSITIONS.length,
+  laneWidth: C.LANE_WIDTH,
+  startLane: C.DEFAULT_LANE_INDEX,
+  moveForward: false,
+  maxSpeed: C.MAX_SPEED,
+  cruiseSpeed: C.BASE_SPEED,
+  camera: {
+    baseFov: C.CAMERA_FOV_BASE,
+    offset: new THREE.Vector3(C.CAMERA_OFFSET.x, C.CAMERA_OFFSET.y, C.CAMERA_OFFSET.z),
+    lookAhead: new THREE.Vector3(
+      C.CAMERA_LOOK_OFFSET.x,
+      C.CAMERA_LOOK_OFFSET.y,
+      C.CAMERA_LOOK_OFFSET.z
+    ),
+  },
+});
+player.setEnabled(false);
 
-// Build road & cityscape environment
-const { roadWidth, trackLength } = createRoad(scene, 900, 18);
-createEnvironmentObjects(scene, trackLength, roadWidth);
+// 5. Traffic & Collectibles
+const traffic = createTrafficSystem(scene);
+const collectibles = createCollectibles(scene);
 
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 2.5, -25);
+// 6. UI (HUD & Menu)
+const hud = createHUD();
+let menu;
 
+const game = createGameManager({
+  onStart() {
+    traffic.resetTraffic();
+    collectibles.resetCollectibles();
+    player.reset();
+    player.setEnabled(true);
+    menu.showScreen('HUD');
+  },
+  onPause() {
+    player.setEnabled(false);
+    menu.showScreen('PAUSE');
+  },
+  onResume() {
+    player.setEnabled(true);
+    menu.showScreen('HUD');
+  },
+  onGameOver(state) {
+    player.setEnabled(false);
+    menu.showScreen('GAMEOVER', state);
+  },
+});
+
+menu = createMenu({
+  onPlayClick: () => game.startGame(),
+  onResumeClick: () => game.resumeGame(),
+  onRestartClick: () => game.restartGame(),
+});
+menu.showScreen('MENU');
+
+// 7. Keyboard shortcuts (Esc to pause/resume, N to toggle Day/Night)
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Escape') {
+    if (game.state.status === 'PLAYING') game.pauseGame();
+    else if (game.state.status === 'PAUSED') game.resumeGame();
+  } else if (e.code === 'KeyN') {
+    const nextMode = sceneController.getTimeOfDay() === 'NIGHT' ? 'DAY' : 'NIGHT';
+    sceneController.setTimeOfDay(nextMode);
+  }
+});
+
+// 8. Responsive Resize
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+// 9. Main Game Loop
+const clock = new THREE.Clock();
+
 function animate() {
   requestAnimationFrame(animate);
-  controls.update();
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  if (game.state.status === 'PLAYING') {
+    game.update(dt);
+    player.setNitroAvailable(game.state.nitro > 0);
+    player.update(dt);
+
+    const playerBounds = player.getBoundingBox();
+
+    traffic.updateTraffic(dt, game.state);
+    if (traffic.checkTrafficCollision(playerBounds)) {
+      game.endGame();
+    }
+
+    collectibles.updateCollectibles(dt, playerBounds, game.state, () => {
+      game.collectCoin();
+    });
+
+    road.updateRoad(dt, game.state.currentSpeed);
+    envObjects.updateEnvObjects(dt, game.state.currentSpeed);
+    hud.updateHUD(game.state);
+  }
+
   renderer.render(scene, camera);
 }
+
 animate();
